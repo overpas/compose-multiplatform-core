@@ -17,14 +17,16 @@
 package androidx.compose.ui.graphics
 
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
 import platform.posix.memcpy
 
+@OptIn(kotlinx.cinterop.UnsafeNumber::class)
 internal actual fun ByteArray.putBytesInto(array: IntArray, offset: Int, length: Int) {
     this.usePinned { bytes ->
         array.usePinned { ints ->
             // Assuming little endian.
-            memcpy(ints.addressOf(offset), bytes.addressOf(0), (length * 4).toULong())
+            memcpy(ints.addressOf(offset), bytes.addressOf(0), (length * 4).convert())
         }
     }
 }

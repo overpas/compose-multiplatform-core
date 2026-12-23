@@ -55,6 +55,7 @@ internal actual fun currentPlatform(): Platform = when (NativePlatform.osFamily)
     OsFamily.MACOSX -> Platform.MacOS
     OsFamily.IOS -> Platform.IOS
     OsFamily.LINUX -> Platform.Linux
+    OsFamily.ANDROID -> Platform.Android
     OsFamily.WINDOWS -> Platform.Windows
     OsFamily.TVOS -> Platform.TvOS
     OsFamily.WATCHOS -> Platform.WatchOS

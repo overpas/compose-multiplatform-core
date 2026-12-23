@@ -1,0 +1,12 @@
+<resources>
+    <color name="linework">#E43A17</color>
+    <style name="LineworkBase" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FAF9F6</item>
+        <item name="android:statusBarColor">#FAF9F6</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="LineworkTheme" parent="LineworkBase">
+        <!-- Older Android versions always draw light navigation icons. -->
+        <item name="android:navigationBarColor">#20201F</item>
+    </style>
+</resources>

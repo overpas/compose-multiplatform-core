@@ -313,12 +313,12 @@ private val GenericFontFamiliesMapping: Map<String, List<String>> by lazy {
                 // Safari "font-family: cursive" real font names from macOS and iOS.
                 FontFamily.Cursive.name to listOf("Apple Chancery", "Snell Roundhand")
             )
-        Platform.Android -> // https://m3.material.io/styles/typography/fonts
+        Platform.Android -> // Skia on Android exposes Android system aliases (fonts.xml).
             mapOf(
-                FontFamily.SansSerif.name to listOf("Roboto", "Noto Sans"),
-                FontFamily.Serif.name to listOf("Roboto Serif", "Noto Serif"),
-                FontFamily.Monospace.name to listOf("Roboto Mono", "Noto Sans Mono"),
-                FontFamily.Cursive.name to listOf("Comic Sans MS")
+                FontFamily.SansSerif.name to listOf("sans-serif", "Roboto", "Noto Sans"),
+                FontFamily.Serif.name to listOf("serif", "Roboto Serif", "Noto Serif"),
+                FontFamily.Monospace.name to listOf("monospace", "Roboto Mono", "Noto Sans Mono"),
+                FontFamily.Cursive.name to listOf("cursive", "Comic Sans MS")
             )
         Platform.Unknown ->
             mapOf(

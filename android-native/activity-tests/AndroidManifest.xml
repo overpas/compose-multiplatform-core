@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.jetbrains.compose.androidnative.tests">
+    <application android:hasCode="false"
+        android:label="Compose Native Tests"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name="android.app.NativeActivity" android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="compose_tests" />
+        </activity>
+    </application>
+</manifest>

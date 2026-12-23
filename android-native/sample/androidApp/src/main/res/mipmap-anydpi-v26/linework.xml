@@ -1,0 +1,5 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/linework" />
+    <foreground android:drawable="@drawable/linework_mark" />
+    <monochrome android:drawable="@drawable/linework_mark" />
+</adaptive-icon>

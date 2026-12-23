@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_title">Linework</string>
+    <string name="about_title">About Linework</string>
+    <string name="about_text">Tap a color or drag it onto the canvas. Built with Compose Multiplatform and Skiko for Kotlin/Native (%1$s).</string>
+    <string name="info_description">About and edit title</string>
+    <string name="artwork_title">Artwork title</string>
+    <string name="palette">Palette</string>
+    <string name="shuffle">Shuffle</string>
+    <string name="done">Done</string>
+</resources>

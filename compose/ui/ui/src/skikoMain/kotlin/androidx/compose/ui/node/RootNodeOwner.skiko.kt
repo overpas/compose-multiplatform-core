@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.SessionMutex
 import androidx.compose.ui.UiMediaScope
 import androidx.compose.ui.autofill.AutofillManager
+import androidx.compose.ui.autofill.PlatformAutofillManager
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusOwner
 import androidx.compose.ui.focus.FocusOwnerImpl
@@ -591,8 +592,7 @@ internal class RootNodeOwner(
             }
 
         override fun requestAutofill(node: LayoutNode) {
-            // TODO: 1.8.0-beta01 Adopt requestAutofill API
-            //  https://youtrack.jetbrains.com/issue/CMP-7485
+            (autofillManager as? PlatformAutofillManager)?.requestAutofill(node.semanticsId)
         }
 
         override fun onPreAttach(node: LayoutNode) {

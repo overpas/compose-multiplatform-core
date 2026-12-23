@@ -1,0 +1,6 @@
+<resources>
+    <style name="LineworkTheme" parent="LineworkBase">
+        <item name="android:navigationBarColor">#FAF9F6</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>
