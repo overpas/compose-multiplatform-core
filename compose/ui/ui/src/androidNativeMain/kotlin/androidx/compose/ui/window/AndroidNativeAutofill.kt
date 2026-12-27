@@ -21,6 +21,7 @@ package androidx.compose.ui.window
 import androidx.compose.ui.autofill.*
 import androidx.compose.ui.internal.AndroidJni
 import androidx.compose.ui.semantics.SemanticsActions as Actions
+import androidx.compose.ui.semantics.SemanticsInfo
 import androidx.compose.ui.semantics.SemanticsProperties as Properties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
@@ -76,6 +77,21 @@ private const val Text = 1
 private const val Toggle = 2
 private const val ListIndex = 3
 private const val Date = 4
+
+// A merged node can inherit a child's fill action. Check the cached, unmerged
+// configurations before doing occlusion, merging labels and allocating a virtual tree.
+// Keep the full visibility and modal checks whenever any candidate exists.
+internal fun SemanticsInfo.hasAutofillAction(): Boolean {
+    val config = semanticsConfiguration
+    if (config != null && (config.contains(Actions.OnFillData) || config.contains(Actions.OnAutofillText))) {
+        return true
+    }
+    val children = childrenInfo
+    for (i in children.indices) {
+        if (children[i].hasAutofillAction()) return true
+    }
+    return false
+}
 
 private val AndroidSemanticsNode.autofillType: Int
     get() {
@@ -218,13 +234,17 @@ private constructor(
         }
     }
 
-    fun changed() {
+    fun changed(hasCandidates: Boolean) {
+        // Losing the last field must still emit focus exit and visibility changes.
+        if (!hasCandidates && previous.isEmpty()) return
         if (AndroidJni.withEnv { boolean(view, "available") } != true) {
             focused = null
             previous = emptyMap()
             return
         }
-        val fields = tree().nodes.values.filter { it.autofillType != 0 }
+        val fields =
+            if (hasCandidates) tree().nodes.values.filter { it.autofillType != 0 }
+            else emptyList()
         val current = fields.associate { it.id to it.config.getOrNull(Properties.FillableData) }
         val active = fields.firstOrNull { it.config.getOrNull(Properties.Focused) == true }
         AndroidJni.withEnv {

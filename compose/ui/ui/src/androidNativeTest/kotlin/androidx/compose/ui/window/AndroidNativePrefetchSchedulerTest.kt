@@ -18,10 +18,14 @@ package androidx.compose.ui.window
 
 import androidx.compose.ui.platform.PlatformPrefetchRequest
 import androidx.compose.ui.platform.PlatformPrefetchRequestScope
+import androidx.compose.ui.platform.dispatchAndroidNativeFrame
 import androidx.compose.ui.platform.installAndroidNativeMainDispatcher
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import platform.android.ALooper_pollOnce
 import platform.android.ALooper_prepare
 
@@ -34,7 +38,7 @@ class AndroidNativePrefetchSchedulerTest {
     @Test
     fun priorityAndDeadlineAreRespected() {
         val posted = ArrayDeque<() -> Unit>()
-        val frames = ArrayDeque<() -> Unit>()
+        val frames = ArrayDeque<(Long, Long) -> Unit>()
         var clock = 0L
         val scheduler = AndroidNativePrefetchScheduler({ clock }, posted::addLast, frames::addLast)
         scheduler.setRefreshRate(100f)
@@ -60,16 +64,46 @@ class AndroidNativePrefetchSchedulerTest {
         assertEquals(listOf("high"), order)
         assertTrue(posted.isEmpty())
         clock += 1_000_000
-        frames.removeFirst()()
+        frames.removeFirst()(clock, 0L)
         posted.removeFirst()()
         assertEquals(listOf("high", "low"), order)
         assertTrue(frames.isEmpty())
     }
 
     @Test
+    fun lateDrawAndDelayedRetryCannotRestartTheBudget() {
+        val posted = ArrayDeque<() -> Unit>()
+        val frames = ArrayDeque<(Long, Long) -> Unit>()
+        var clock = 35_000_000L
+        val scheduler = AndroidNativePrefetchScheduler({ clock }, posted::addLast, frames::addLast)
+        scheduler.setRefreshRate(100f)
+        scheduler.setActive(true)
+        scheduler.onDraw(0L, 8_000_000L)
+        var observed = 0L
+        scheduler.scheduleLowPriorityPrefetch(
+            request { budget ->
+                observed = budget
+                false
+            }
+        )
+        posted.removeFirst()()
+        assertEquals(0L, observed)
+        frames.removeFirst()(30_000_000L, 35_500_000L)
+        posted.removeFirst()()
+        assertEquals(0L, observed)
+        clock = 42_000_000L
+        frames.removeFirst()(40_000_000L, 47_000_000L)
+        posted.removeFirst()()
+        assertEquals(4_000_000L, observed)
+        assertTrue(frames.isEmpty())
+        scheduler.onDraw(40_000_000L, 60_000_000L)
+        assertEquals(7_000_000L, scheduler.availableTimeNanos())
+    }
+
+    @Test
     fun pauseAndDisposePreventBackgroundWork() {
         val posted = ArrayDeque<() -> Unit>()
-        val frames = ArrayDeque<() -> Unit>()
+        val frames = ArrayDeque<(Long, Long) -> Unit>()
         val scheduler = AndroidNativePrefetchScheduler({ 0L }, posted::addLast, frames::addLast)
         var count = 0
         scheduler.scheduleHighPriorityPrefetch(
@@ -87,8 +121,20 @@ class AndroidNativePrefetchSchedulerTest {
         posted.removeFirst()()
         assertEquals(1, count)
         scheduler.close()
-        frames.removeFirst()()
+        frames.removeFirst()(0L, 0L)
         assertTrue(posted.isEmpty())
+    }
+
+    @Test
+    fun frameRunsBeforeSpeculativeWorkWhileNormalDispatchStaysInOrder() {
+        checkNotNull(ALooper_prepare(0))
+        installAndroidNativeMainDispatcher()
+        val events = mutableListOf<String>()
+        Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { events.add("prefetch") })
+        Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { events.add("other") })
+        dispatchAndroidNativeFrame { events.add("frame") }
+        repeat(10) { if (events.size < 3) ALooper_pollOnce(100, null, null, null) }
+        assertEquals(listOf("frame", "prefetch", "other"), events)
     }
 
     @Test

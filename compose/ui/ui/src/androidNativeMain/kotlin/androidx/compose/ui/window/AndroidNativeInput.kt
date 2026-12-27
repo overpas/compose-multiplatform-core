@@ -34,6 +34,8 @@ import androidx.compose.ui.platform.DefaultInputModeManager
 import androidx.compose.ui.platform.WindowInfoImpl
 import androidx.compose.ui.scene.ComposeScene
 import androidx.compose.ui.scene.ComposeScenePointer
+import androidx.compose.ui.util.trace
+import androidx.compose.ui.util.traceValue
 import androidx.navigationevent.NavigationEvent
 import androidx.navigationevent.NavigationEventInput
 import cnames.structs.AInputEvent
@@ -48,6 +50,7 @@ internal class AndroidNativeInput(
     private val windowInfo: WindowInfoImpl,
     private val inputModeManager: DefaultInputModeManager,
     private val drag: AndroidNativeDragAndDrop,
+    private val requestInputFrame: () -> Unit,
 ) : NavigationEventInput() {
     private var backCallback: jobject? = null
     private var backToken = 0L
@@ -56,6 +59,10 @@ internal class AndroidNativeInput(
     private var previousButtons = 0u
     private var queue: CPointer<AInputQueue>? = null
     private var callback: StableRef<AndroidNativeInput>? = null
+    private var draining = false
+    private var motionSequence = 0L
+    private var lastMotionTime = 0L
+    private var pollNextFrame = false
 
     private companion object {
         private var nextToken = 1L
@@ -164,6 +171,7 @@ internal class AndroidNativeInput(
     }
 
     fun cancel() {
+        pollNextFrame = false
         drag.cancel()
         cancelGesture()
         previousButtons = 0u
@@ -172,17 +180,49 @@ internal class AndroidNativeInput(
         scene.cancelPointerInput()
     }
 
-    private fun drain() = memScoped {
-        val current = queue ?: return@memScoped
+    // ViewRoot can enqueue a batched move just before the animation callback. Its fd
+    // won't be dispatched until after the frame. Read available input on this same looper
+    // before recomposition and leave a busy queue to the ordinary fd callback.
+    fun beforeFrame(): Boolean {
+        val current = queue ?: return false
+        if (AInputQueue_hasEvents(current) > 0) {
+            trace("ComposeNative:inputBeforeFrame") { drain(limit = 8) }
+        }
+        if (lastMotionTime != 0L) {
+            traceValue("ComposeNative:frameMotion", motionSequence)
+            traceValue("ComposeNative:frameMotionTime", lastMotionTime)
+        }
+        return pollNextFrame.also { pollNextFrame = false }
+    }
+
+    private fun drain(limit: Int = Int.MAX_VALUE) {
+        val current = queue ?: return
+        if (draining) return
+        draining = true
+        try {
+            drainQueue(current, limit)
+        } finally {
+            draining = false
+        }
+    }
+
+    private fun drainQueue(current: CPointer<AInputQueue>, limit: Int) = memScoped {
         val next = alloc<CPointerVar<AInputEvent>>()
-        while (queue == current && AInputQueue_getEvent(current, next.ptr) >= 0) {
+        var count = 0
+        while (count < limit && queue == current && AInputQueue_getEvent(current, next.ptr) >= 0) {
+            count++
             val event = checkNotNull(next.value)
             if (AInputQueue_preDispatchEvent(current, event) != 0) continue
             var handled = false
             try {
                 handled =
                     when (AInputEvent_getType(event).toUInt()) {
-                        AINPUT_EVENT_TYPE_MOTION -> motion(event)
+                        AINPUT_EVENT_TYPE_MOTION ->
+                            trace("ComposeNative:motion") {
+                                traceValue("ComposeNative:inputMotion", ++motionSequence)
+                                lastMotionTime = AMotionEvent_getEventTime(event)
+                                motion(event, lastMotionTime / 1_000_000L)
+                            }
                         AINPUT_EVENT_TYPE_KEY -> key(event)
                         else -> false
                     }
@@ -234,8 +274,7 @@ internal class AndroidNativeInput(
     }
 
     @OptIn(UnsafeNumber::class)
-    private fun motion(event: CPointer<AInputEvent>): Boolean {
-        val time = AMotionEvent_getEventTime(event) / 1_000_000L
+    private fun motion(event: CPointer<AInputEvent>, time: Long): Boolean {
         val source = AInputEvent_getSource(event).toUInt()
         val action = AMotionEvent_getAction(event).toUInt()
         val masked = action and AMOTION_EVENT_ACTION_MASK
@@ -250,6 +289,11 @@ internal class AndroidNativeInput(
             cancel()
             return true
         }
+
+        // The first move can arrive before any visual press feedback. Reserve a
+        // callback now, then only renew it for frames receiving fresh motion.
+        if (masked == AMOTION_EVENT_ACTION_DOWN) requestInputFrame()
+        pollNextFrame = masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_MOVE
 
         val changed =
             ((action and AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) shr

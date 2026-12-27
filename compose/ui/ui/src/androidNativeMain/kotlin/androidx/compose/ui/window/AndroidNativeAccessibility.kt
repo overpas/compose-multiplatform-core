@@ -21,13 +21,22 @@ import androidx.compose.ui.platform.PlatformContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions as Actions
+import androidx.compose.ui.semantics.SemanticsConfiguration
+import androidx.compose.ui.semantics.SemanticsInfo
+import androidx.compose.ui.semantics.SemanticsListener
 import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.semantics.SemanticsProperties as Properties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.util.trace
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.staticCFunction
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import platform.android.ANativeActivity
 import platform.android.JNIEnvVar
 import platform.android.jclass
@@ -123,14 +132,45 @@ private constructor(
         get() = snapshot ?: AndroidSemanticsTree(owners).also { snapshot = it }
 
     val autofill = AndroidNativeAutofill.attach(activity) { tree }
+    private var visibilityUpdate: Job? = null
+    private val fieldChanges = AutofillChanges()
+
+    private fun updateFields() {
+        trace("ComposeNative:autofill") {
+            autofill?.changed(owners.any { it.rootInfo.hasAutofillAction() })
+        }
+    }
+
+    // The occlusion pass also visits every non-field sibling. During scrolling coalesce
+    // layout updates like ComposeAccessibility.changed(), even if the scene stops drawing.
+    // Focus, edits and modal transitions still get processed on their first frame.
+    private fun scheduleFields() {
+        if (autofill == null) return
+        if (fieldChanges.immediate) {
+            fieldChanges.immediate = false
+            visibilityUpdate?.cancel()
+            visibilityUpdate = null
+            updateFields()
+        } else if (visibilityUpdate == null) {
+            visibilityUpdate = CoroutineScope(Dispatchers.Main).launch {
+                delay(100)
+                visibilityUpdate = null
+                updateFields()
+            }
+        }
+    }
 
     override fun onSemanticsOwnerAppended(semanticsOwner: SemanticsOwner) {
         owners.add(semanticsOwner)
+        if (autofill != null) semanticsOwner.listeners.add(fieldChanges)
+        fieldChanges.immediate = true
         invalidate()
     }
 
     override fun onSemanticsOwnerRemoved(semanticsOwner: SemanticsOwner) {
         owners.remove(semanticsOwner)
+        semanticsOwner.listeners.remove(fieldChanges)
+        fieldChanges.immediate = true
         invalidate()
     }
 
@@ -147,12 +187,15 @@ private constructor(
         if (pending) {
             pending = false
             AndroidJni.withEnv { void(view, "changed", "()V") }
-            autofill?.changed()
+            scheduleFields()
         }
     }
 
     override fun close() {
         hosts.remove(token)
+        visibilityUpdate?.cancel()
+        visibilityUpdate = null
+        for (owner in owners) owner.listeners.remove(fieldChanges)
         autofill?.close()
         snapshot = null
         owners.clear()
@@ -165,6 +208,28 @@ private constructor(
                 release(view)
             }
         }
+    }
+}
+
+internal class AutofillChanges : SemanticsListener {
+    var immediate = true
+
+    override fun onSemanticsChanged(
+        semanticsInfo: SemanticsInfo,
+        previousSemanticsConfiguration: SemanticsConfiguration?,
+    ) {
+        if (immediate) return
+        val old = previousSemanticsConfiguration
+        val new = semanticsInfo.semanticsConfiguration
+        immediate =
+            (old?.getOrNull(Properties.Focused) == true) !=
+                (new?.getOrNull(Properties.Focused) == true) ||
+                (old != null &&
+                    new != null &&
+                    old.getOrNull(Properties.FillableData) != new.getOrNull(Properties.FillableData)) ||
+                old?.getOrNull(Properties.ContentType) != new?.getOrNull(Properties.ContentType) ||
+                old?.contains(Properties.IsDialog) == true ||
+                new?.contains(Properties.IsDialog) == true
     }
 }
 

@@ -16,8 +16,13 @@ dependencyResolutionManagement {
             content { includeGroupByRegex("org.jetbrains.(compose|androidx)(\\..*)?") }
         }
         maven {
-            url = uri(providers.gradleProperty("skiko.repo")
-                .getOrElse(if (packaged) "../maven" else "../../../skiko-android-native/maven"))
+            val compact = "../../../compose-android-native/compact/maven"
+            val defaultRepo = when {
+                packaged -> "../maven"
+                file(compact).isDirectory -> compact
+                else -> "../../../skiko-android-native/maven"
+            }
+            url = uri(providers.gradleProperty("skiko.repo").getOrElse(defaultRepo))
             content { includeGroup("org.jetbrains.skiko") }
         }
         google()

@@ -76,6 +76,12 @@ fun installAndroidNativeMainDispatcher() {
     }
 }
 
+// A retry from the prefetch scheduler may have been queued by the same vsync. Give
+// the frame priority over that speculative work. Normal dispatch remains FIFO.
+internal fun dispatchAndroidNativeFrame(block: () -> Unit) {
+    checkNotNull(mainQueue).enqueue(Runnable { block() }, frame = true)
+}
+
 private val installationLock = SynchronizedObject()
 private var mainQueue: LooperQueue? = null
 
@@ -157,10 +163,10 @@ private class LooperQueue(val looper: CPointer<ALooper>) {
         }
     }
 
-    fun enqueue(block: Runnable) {
+    fun enqueue(block: Runnable, frame: Boolean = false) {
         val wake =
             synchronized(lock) {
-                pending.addLast(block)
+                if (frame) pending.addFirst(block) else pending.addLast(block)
                 pending.size == 1
             }
         if (wake)

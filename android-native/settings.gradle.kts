@@ -9,7 +9,9 @@ dependencyResolutionManagement {
     repositories {
         maven {
             name = "androidNativeSkiko"
-            url = uri(providers.gradleProperty("skiko.repo").getOrElse("../../skiko-android-native/maven"))
+            val compact = "../../compose-android-native/compact/maven"
+            val defaultRepo = if (file(compact).isDirectory) compact else "../../skiko-android-native/maven"
+            url = uri(providers.gradleProperty("skiko.repo").getOrElse(defaultRepo))
             content { includeGroup("org.jetbrains.skiko") }
         }
         // Test sources are not shipped in AndroidX's Maven sources archives.

@@ -14,30 +14,29 @@
  * limitations under the License.
  */
 
+@file:OptIn(org.jetbrains.skiko.InternalSkikoApi::class)
+
 package androidx.compose.ui.window
 
-import androidx.compose.ui.internal.AndroidJni
 import androidx.compose.ui.platform.PlatformPrefetchRequest
 import androidx.compose.ui.platform.PlatformPrefetchRequestScope
 import androidx.compose.ui.platform.PlatformPrefetchScheduler
+import androidx.compose.ui.util.trace
 import kotlin.coroutines.EmptyCoroutineContext
-import kotlinx.cinterop.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
-import org.jetbrains.skiko.currentNanoTime
-import platform.posix.RTLD_DEFAULT
-import platform.posix.dlsym
+import org.jetbrains.skiko.AndroidFrameClock
 
 /**
  * Execute prefetch on the scene's looper, after drawing. If a request runs out of time,
  * Choreographer can give it a new budget without forcing a redraw of a static scene.
  */
 internal class AndroidNativePrefetchScheduler(
-    private val now: () -> Long = ::currentNanoTime,
+    private val now: () -> Long = AndroidFrameClock::nowNanos,
     private val post: (() -> Unit) -> Unit = { block ->
         Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { block() })
     },
-    private val nextFrame: (() -> Unit) -> Unit = { block -> AndroidFrameCallback.post(block) },
+    private val nextFrame: ((Long, Long) -> Unit) -> Unit = { AndroidFrameClock.post(it) },
 ) : PlatformPrefetchScheduler, PlatformPrefetchRequestScope {
     private val high = ArrayDeque<PlatformPrefetchRequest>()
     private val low = ArrayDeque<PlatformPrefetchRequest>()
@@ -45,7 +44,7 @@ internal class AndroidNativePrefetchScheduler(
     private var closed = false
     private var scheduled = false
     private var lastDraw: Long? = null
-    private var frameStart = 0L
+    private var workDeadline = 0L
     private var frameInterval = 1_000_000_000L / 60
     private var idle = false
 
@@ -58,9 +57,18 @@ internal class AndroidNativePrefetchScheduler(
         schedule()
     }
 
-    fun onDraw(startNanos: Long) {
-        lastDraw = startNanos
-        frameStart = startNanos
+    fun onDraw(startNanos: Long, deadlineNanos: Long = 0L) {
+        // A late callback is still an active draw, even when its vsync is several periods old.
+        lastDraw = now()
+        updateDeadline(startNanos, deadlineNanos)
+    }
+
+    private fun updateDeadline(startNanos: Long, deadlineNanos: Long) {
+        // Never borrow from the next refresh, even if the preferred timeline is further out.
+        // Leave time for input and the other callbacks on the looper.
+        val nextRefresh = startNanos + frameInterval
+        val limit = if (deadlineNanos == 0L) nextRefresh else minOf(nextRefresh, deadlineNanos)
+        workDeadline = limit - frameInterval / 10
     }
 
     override fun scheduleHighPriorityPrefetch(request: PlatformPrefetchRequest) {
@@ -78,12 +86,12 @@ internal class AndroidNativePrefetchScheduler(
     private fun schedule() {
         if (!active || scheduled || high.isEmpty() && low.isEmpty()) return
         scheduled = true
-        post(::drain)
+        post { trace("ComposeNative:prefetch") { drain() } }
     }
 
     // Reserve part of the frame for input and other display callbacks.
     override fun availableTimeNanos(): Long =
-        if (idle) Long.MAX_VALUE else (frameStart + frameInterval * 9 / 10 - now()).coerceAtLeast(0)
+        if (idle) Long.MAX_VALUE else (workDeadline - now()).coerceAtLeast(0)
 
     private fun drain() {
         // As in Android's view scheduler, allow one request to make progress after two
@@ -101,9 +109,9 @@ internal class AndroidNativePrefetchScheduler(
         }
         idle = false
         if (active && (high.isNotEmpty() || low.isNotEmpty())) {
-            nextFrame {
+            nextFrame { time, deadline ->
                 scheduled = false
-                frameStart = now()
+                updateDeadline(time, deadline)
                 schedule()
             }
         } else {
@@ -116,40 +124,5 @@ internal class AndroidNativePrefetchScheduler(
         active = false
         high.clear()
         low.clear()
-    }
-}
-
-// Kotlin/Native's Android platform KLIBs target API 21. Resolve newer NDK symbols at runtime.
-private object AndroidFrameCallback {
-    private val current =
-        checkNotNull(dlsym(RTLD_DEFAULT, "AChoreographer_getInstance"))
-            .reinterpret<CFunction<() -> COpaquePointer?>>()
-    private val modern = AndroidJni.sdkVersion >= 29
-    private val enqueue =
-        checkNotNull(
-                dlsym(
-                    RTLD_DEFAULT,
-                    if (modern) "AChoreographer_postFrameCallback64"
-                    else "AChoreographer_postFrameCallback",
-                )
-            )
-            .reinterpret<CFunction<(COpaquePointer, COpaquePointer, COpaquePointer) -> Unit>>()
-
-    fun post(block: () -> Unit) {
-        // Before API 29 the first argument is a C long, including on 32-bit ABIs.
-        val callback =
-            if (modern || sizeOf<COpaquePointerVar>() == 8L) {
-                staticCFunction { _: Long, data: COpaquePointer -> invoke(data) }
-            } else {
-                staticCFunction { _: Int, data: COpaquePointer -> invoke(data) }
-            }
-        enqueue(checkNotNull(current()), callback, StableRef.create(block).asCPointer())
-    }
-
-    private fun invoke(data: COpaquePointer) {
-        val ref = data.asStableRef<() -> Unit>()
-        val block = ref.get()
-        ref.dispose()
-        block()
     }
 }

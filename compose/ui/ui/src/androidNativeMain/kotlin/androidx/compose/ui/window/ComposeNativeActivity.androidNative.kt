@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.SkiaCanvasHolder
 import androidx.compose.ui.internal.AndroidJni
 import androidx.compose.ui.platform.DefaultArchitectureComponentsOwner
 import androidx.compose.ui.platform.FrameRecomposer
+import androidx.compose.ui.platform.dispatchAndroidNativeFrame
 import androidx.compose.ui.platform.installAndroidNativeMainDispatcher
 import androidx.compose.ui.platform.registerSkikoComposeImplementation
 import androidx.compose.ui.scene.CanvasLayersComposeScene
@@ -33,6 +34,8 @@ import androidx.compose.ui.scene.SingleComposeSceneRenderingScope
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toDpSize
 import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.util.trace
+import androidx.compose.ui.util.traceValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.enableSavedStateHandles
 import androidx.savedstate.SavedState
@@ -42,6 +45,7 @@ import kotlinx.cinterop.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import org.jetbrains.skia.Canvas
+import org.jetbrains.skia.FontMgr
 import org.jetbrains.skia.Graphics
 import org.jetbrains.skiko.GraphicsApi
 import org.jetbrains.skiko.RenderException
@@ -69,8 +73,9 @@ val LocalAndroidNativeActivity = staticCompositionLocalOf<CPointer<ANativeActivi
  * without disposing the composition. Android drives the looper, input queue, lifecycle and
  * Choreographer. Rendering uses Skiko OpenGL with a raster fallback.
  *
- * Use [GraphicsApi.SOFTWARE_FAST] to request raster rendering explicitly. Use primitive, string,
- * array, list, set and map representations for custom rememberSaveable savers.
+ * Use [GraphicsApi.SOFTWARE_FAST] to request raster rendering explicitly, or call
+ * [org.jetbrains.skiko.androidVulkanApi] to request Vulkan with GL and raster fallbacks.
+ * Use primitive, string, array, list, set and map representations for custom rememberSaveable savers.
  */
 @ExperimentalComposeUiApi
 @OptIn(UnsafeNumber::class)
@@ -89,6 +94,7 @@ fun ComposeNativeActivity(
     AndroidJni.install(activity)
     installAndroidNativeMainDispatcher()
     registerSkikoComposeImplementation()
+    prepareSystemFonts()
     val restored =
         if (savedState != null && stateSize in 1..AndroidNativeSavedState.MaxBytes.toLong()) {
             AndroidNativeSavedState.decode(savedState.readBytes(stateSize.toInt()))
@@ -135,6 +141,20 @@ fun ComposeNativeActivity(
     }
 }
 
+// Called on Android's activity looper. Skia's Android font manager scans the system
+// font configuration exactly once per process. First text layout shares the same
+// thread-safe manager and can use it as soon as it is ready. No Activity is retained.
+private var requestedFonts = false
+
+private fun prepareSystemFonts() {
+    if (requestedFonts) return
+    requestedFonts = true
+    Dispatchers.Default.dispatch(
+        EmptyCoroutineContext,
+        Runnable { trace("ComposeNative:fonts") { FontMgr.default.familiesCount } },
+    )
+}
+
 private val CPointer<ANativeActivity>?.host: NativeActivityHost
     get() = checkNotNull(this?.pointed?.instance).asStableRef<NativeActivityHost>().get()
 
@@ -146,6 +166,15 @@ private class NativeActivityHost(
 ) : SkikoRenderDelegate {
     private var visible = false
     private var closed = false
+    private var windowUpdatePending = false
+    @OptIn(org.jetbrains.skiko.InternalSkikoApi::class)
+    private val layer =
+        SkiaLayer().also {
+            it.renderApi = renderApi
+            it.renderDelegate = this
+            it.enableRenderThread(::dispatchAndroidNativeFrame, ::beforeFrame)
+            it.prepareRenderThread()
+        }
     private val owner =
         DefaultArchitectureComponentsOwner(savedState = restored).apply {
             enableSavedStateHandles()
@@ -154,11 +183,6 @@ private class NativeActivityHost(
     private val context =
         AndroidNativePlatformContext(activity, owner, ::requestFrame).apply {
             updateConfiguration()
-        }
-    private val layer =
-        SkiaLayer().also {
-            it.renderApi = renderApi
-            it.renderDelegate = this
         }
     private val canvasHolder = SkiaCanvasHolder()
     private val recomposer = FrameRecomposer(Dispatchers.Main, ::requestFrame)
@@ -172,6 +196,7 @@ private class NativeActivityHost(
             invalidateLayout = rendering::onSceneInvalidation,
             invalidateDraw = rendering::onSceneInvalidation,
         )
+    @OptIn(org.jetbrains.skiko.InternalSkikoApi::class)
     val input =
         AndroidNativeInput(
             activity,
@@ -179,6 +204,7 @@ private class NativeActivityHost(
             context.windowInfo,
             context.inputModeManager,
             context.dragAndDropManager,
+            layer::requestInputFrame,
         )
 
     init {
@@ -241,7 +267,9 @@ private class NativeActivityHost(
     }
 
     fun resize() {
-        context.updateWindow()
+        // Window creation, resizing, content-rect changes and focus often arrive together.
+        // Query the latest insets once, before either a synchronous or a scheduled frame.
+        windowUpdatePending = true
         requestFrame()
     }
 
@@ -260,8 +288,18 @@ private class NativeActivityHost(
         }
     }
 
+    private fun beforeFrame(): Boolean = visible && !closed && input.beforeFrame()
+
+    @OptIn(org.jetbrains.skiko.InternalSkikoApi::class)
     override fun onRender(canvas: Canvas, width: Int, height: Int, nanoTime: Long) {
-        context.prefetchScheduler.onDraw(nanoTime)
+        context.prefetchScheduler.onDraw(nanoTime, layer.frameDeadlineNanos)
+        traceValue("ComposeNative:frameTime", nanoTime)
+        traceValue("ComposeNative:deadline", layer.frameDeadlineNanos)
+        if (closed || layer.component == null) return
+        if (windowUpdatePending) {
+            windowUpdatePending = false
+            trace("ComposeNative:window") { context.updateWindow() }
+        }
         val size = IntSize(width, height)
         context.windowInfo.containerSize = size
         context.windowInfo.containerDpSize = size.toSize().toDpSize(scene.density)
@@ -269,11 +307,13 @@ private class NativeActivityHost(
         canvas.clear(if (context.systemTheme == SystemTheme.Dark) 0xff000000.toInt() else -1)
         with(rendering) {
             canvasHolder.drawInto(canvas) {
-                scene.render(recomposer, this@drawInto, nanoTime)
+                trace("ComposeNative:scene") {
+                    scene.render(recomposer, this@drawInto, nanoTime)
+                }
                 context.dragAndDropManager.draw(this@drawInto)
             }
         }
-        context.semanticsOwnerListener?.onFrame()
+        trace("ComposeNative:services") { context.semanticsOwnerListener?.onFrame() }
     }
 
     @OptIn(UnsafeNumber::class)

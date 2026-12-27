@@ -3,7 +3,9 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd)
 out=${1:-"$root/build/distribution"}
-skiko=${2:-"$root/../../skiko-android-native/maven"}
+skiko="$root/../../compose-android-native/compact/maven"
+if [[ ! -d $skiko ]]; then skiko="$root/../../skiko-android-native/maven"; fi
+skiko=${2:-"$skiko"}
 if [[ ! -d $skiko/org/jetbrains/skiko/skiko-platform-androidnativearm64 ]]; then
     echo "Pass the Skiko Android Native Maven repository as the second argument." >&2
     exit 2

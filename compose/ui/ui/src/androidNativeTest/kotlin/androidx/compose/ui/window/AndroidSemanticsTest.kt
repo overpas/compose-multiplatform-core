@@ -19,15 +19,23 @@ package androidx.compose.ui.window
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.autofill.FillableData
+import androidx.compose.ui.autofill.createFromText
 import androidx.compose.ui.platform.installAndroidNativeMainDispatcher
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.copyText
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.editableText
+import androidx.compose.ui.semantics.fillableData
+import androidx.compose.ui.semantics.focused
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onFillData
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +57,76 @@ class AndroidSemanticsTest {
     fun setup() {
         checkNotNull(ALooper_prepare(0))
         installAndroidNativeMainDispatcher()
+    }
+
+    @Test
+    fun detectsFillActionsInsideMergedChildrenOnlyWhilePresent() {
+        val showField = mutableStateOf(false)
+        ImageComposeScene(100, 100) {
+                Box(Modifier.size(60.dp).semantics(mergeDescendants = true) {}) {
+                    if (showField.value) {
+                        Box(Modifier.size(40.dp).semantics { onFillData { true } })
+                    }
+                }
+            }
+            .use { scene ->
+                fun hasField() = scene.semanticsOwners.any { it.rootInfo.hasAutofillAction() }
+                scene.render(0).close()
+                assertFalse(hasField())
+                showField.value = true
+                scene.render(16_000_000).close()
+                assertTrue(hasField())
+                showField.value = false
+                scene.render(32_000_000).close()
+                assertFalse(hasField())
+            }
+    }
+
+    @Test
+    fun fieldFocusEditsAndRemovalAreImmediateButUnrelatedChangesCanWait() {
+        val show = mutableStateOf(true)
+        val focus = mutableStateOf(false)
+        val value = mutableStateOf("A")
+        val label = mutableStateOf("Name")
+        val type = mutableStateOf(ContentType.Username)
+        ImageComposeScene(100, 100) {
+                if (show.value) {
+                    Box(
+                        Modifier.size(60.dp).semantics {
+                            text = AnnotatedString(label.value)
+                            focused = focus.value
+                            contentType = type.value
+                            fillableData = checkNotNull(FillableData.createFromText(value.value))
+                            onFillData { true }
+                        }
+                    )
+                }
+            }
+            .use { scene ->
+                scene.render(0).close()
+                val changes = AutofillChanges()
+                val owner = scene.semanticsOwners.single()
+                owner.listeners.add(changes)
+                var time = 0L
+                fun immediateAfter(change: () -> Unit): Boolean {
+                    changes.immediate = false
+                    change()
+                    time += 16_000_000L
+                    scene.render(time).close()
+                    return changes.immediate
+                }
+                try {
+                    assertFalse(immediateAfter { label.value = "New label" })
+                    assertTrue(immediateAfter { focus.value = true })
+                    assertTrue(immediateAfter { value.value = "B" })
+                    assertTrue(immediateAfter { type.value = ContentType.EmailAddress })
+                    assertTrue(immediateAfter { focus.value = false })
+                    assertTrue(immediateAfter { focus.value = true })
+                    assertTrue(immediateAfter { show.value = false })
+                } finally {
+                    owner.listeners.remove(changes)
+                }
+            }
     }
 
     @Test
